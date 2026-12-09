@@ -1,7 +1,7 @@
 {
   "name": "Acted",
   "short_name": "Acted",
-  "description": "Everyday digital tools in one place.",
+  "description": "Everyday tools in one app.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#F5F3EF",

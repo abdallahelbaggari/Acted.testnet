@@ -170,7 +170,7 @@
   }
   function viewSaved(v) {
     var favs = S.get('favs', []).map(tool).filter(Boolean);
-    v.innerHTML = '<h1>Favourites</h1><p class="lead">Tap the star on any tool to keep it here.</p>' +
+    v.innerHTML = '<h1>Favourites</h1>' +
       (favs.length ? '<div class="tiles" style="margin-top:14px">' + favs.map(tileHtml).join('') + '</div>' : '<div class="card empty" style="margin-top:14px">' + I.star + '<div>No favourites yet.</div></div>');
   }
   function viewMe(v) {
@@ -1363,11 +1363,24 @@
       }
       return authP;
     }
+    /* The Pi SDK loads without blocking the page; everything that needs it waits here. */
+    var piReady = new Promise(function (ok) {
+      if (window.Pi) { ok(true); return; }
+      var el = document.getElementById('piSdk'), t = setTimeout(function () { ok(!!window.Pi); }, 20000);
+      if (!el || window.__piS) { clearTimeout(t); ok(!!window.Pi); return; }
+      el.addEventListener('load', function () { clearTimeout(t); ok(!!window.Pi); });
+      el.addEventListener('error', function () { clearTimeout(t); ok(false); });
+    });
     var BTN = '<b>π</b> Sign in with Pi';
     me.signIn = function (btn, msg) {
-      if (!init()) { if (msg) msg.textContent = 'Open Acted in the Pi Browser to sign in.'; return Promise.resolve(false); }
       if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Signing in'; }
       if (msg) msg.textContent = '';
+      return piReady.then(function (has) {
+        if (!has || !init()) { if (msg) msg.textContent = 'Open Acted in the Pi Browser to sign in.'; if (btn) { btn.disabled = false; btn.innerHTML = BTN; } return false; }
+        return startAuth(btn, msg);
+      });
+    };
+    function startAuth(btn, msg) {
       var p = authenticate(), slow = setTimeout(function () { if (msg) msg.textContent = 'Connecting to Pi. Please wait or tap again.'; if (btn) { btn.disabled = false; btn.innerHTML = BTN; } }, 12000);
       return p.then(function (ok) {
         clearTimeout(slow);
@@ -1376,9 +1389,10 @@
         else if (msg) msg.textContent = 'Sign-in did not complete. Please try again.';
         return ok;
       });
-    };
+    }
     me.signOut = function () { me.user = null; me.authed = false; S.set('piUser', null); };
     me.support = function (amount, msg) {
+      if (!window.Pi) { msg.textContent = 'Connecting to Pi…'; piReady.then(function (has) { if (has) me.support(amount, msg); else msg.textContent = 'Open Acted in the Pi Browser to support with Pi.'; }); return; }
       if (!init()) { msg.textContent = 'Open Acted in the Pi Browser to support with Pi.'; return; }
       function pay() {
         msg.textContent = 'Preparing payment…';
@@ -1396,7 +1410,7 @@
       authenticate().then(function (ok) { if (ok) pay(); else msg.textContent = 'Please sign in with Pi to continue.'; });
     };
     /* Signed-in users are reconnected quietly when Acted opens in the Pi Browser. */
-    me.resume = function () { if (me.user && init()) authenticate(); };
+    me.resume = function () { if (me.user) piReady.then(function (has) { if (has && init()) authenticate(); }); };
     return me;
   })();
 
@@ -1417,5 +1431,5 @@
 
   route();
   if (Pi_.user) { unlock(false); Pi_.resume(); }
-  else if (window.Pi) Pi_.signIn($('#gateIn'), $('#gateMsg'));
+  else Pi_.signIn($('#gateIn'), $('#gateMsg'));
 })();
