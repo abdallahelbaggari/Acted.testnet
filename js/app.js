@@ -65,6 +65,7 @@
     down: svg('<path d="M12 5v14M6 13l6 6 6-6"/>'),
     search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
     pin: svg('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
+    text: svg('<path d="M4 6V4h16v2M12 4v16M9 20h6"/>'),
     inbox: svg('<path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l1 2h6l1-2h5"/>')
   };
 
@@ -75,8 +76,9 @@
     { id: 'calc', name: 'Calculators', desc: 'Everyday, money, date, GPA', icon: 'calc', color: '#3557D6', section: 'Calculators', keys: 'calculator percentage discount vat loan age date bmi gpa cgpa', render: renderCalc },
     { id: 'convert', name: 'Unit Converter', desc: 'Length, weight, temperature…', icon: 'convert', color: '#1F8A5B', section: 'Calculators', keys: 'unit convert length weight temperature volume area speed data', render: renderConvert },
     { id: 'qr', name: 'QR Studio', desc: 'Create and scan QR codes', icon: 'qr', color: '#15171C', section: 'Digital', keys: 'qr code scan wifi contact barcode', render: renderQR },
-    { id: 'pdf', name: 'PDF Studio', desc: 'Merge, extract, images to PDF', icon: 'pdf', color: '#C2392B', section: 'Documents', keys: 'pdf merge split extract rotate image document', render: renderPDF },
-    { id: 'image', name: 'Image Tools', desc: 'Compress, resize, convert', icon: 'image', color: '#7A4BD6', section: 'Documents', keys: 'image photo compress resize convert jpg png webp', render: renderImage },
+    { id: 'pdf', name: 'PDF Studio', desc: 'Merge, split, convert, compress', icon: 'pdf', color: '#C2392B', section: 'Documents', keys: 'pdf merge split extract rotate image document word docx convert compress page numbers jpg', render: renderPDF },
+    { id: 'image', name: 'Image Tools', desc: 'Resize, compress, convert', icon: 'image', color: '#7A4BD6', section: 'Documents', keys: 'image photo picture compress resize width height kb size convert jpg png webp rotate flip passport', render: renderImage },
+    { id: 'text', name: 'Text & Word', desc: 'Word count, Word and PDF files', icon: 'text', color: '#2F6FDB', section: 'Documents', keys: 'text word count words characters docx document write case pdf txt', render: renderText },
     { id: 'weather', name: 'Weather', desc: 'Now and 7-day forecast', icon: 'weather', color: '#1E88C7', section: 'Daily', keys: 'weather forecast rain temperature', render: renderWeather },
     { id: 'clock', name: 'World Clock', desc: 'Time zones and converter', icon: 'clock', color: '#B7791F', section: 'Daily', keys: 'time zone world clock convert meeting', render: renderClock },
     { id: 'gen', name: 'Generators', desc: 'Passwords and random numbers', icon: 'key', color: '#4A4E57', section: 'Digital', keys: 'password random number generator dice coin', render: renderGen }
@@ -606,96 +608,409 @@
   function lum(h) { return hexRgb(h).map(function (c) { return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }).reduce(function (a, c, i) { return a + c * [0.2126, 0.7152, 0.0722][i]; }, 0); }
   function contrast(a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
 
-  /* ================= TOOL: PDF Studio ================= */
-  var pdfLibP = null;
-  function loadPdfLib() {
-    if (window.PDFLib) return Promise.resolve(window.PDFLib);
-    if (!pdfLibP) pdfLibP = new Promise(function (ok, no) { var s = document.createElement('script'); s.src = 'js/pdf-lib.min.js'; s.onload = function () { ok(window.PDFLib); }; s.onerror = function () { pdfLibP = null; no(new Error('load')); }; document.head.appendChild(s); });
-    return pdfLibP;
-  }
+  /* ================= Shared file helpers ================= */
   var MAX_FILE = 50 * 1048576;
+  var scriptP = {};
+  function loadScript(src) {
+    if (!scriptP[src]) scriptP[src] = new Promise(function (ok, no) { var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = function () { delete scriptP[src]; no(new Error('load')); }; document.head.appendChild(s); });
+    return scriptP[src];
+  }
+  function loadPdfLib() { return window.PDFLib ? Promise.resolve(window.PDFLib) : loadScript('js/pdf-lib.min.js').then(function () { return window.PDFLib; }); }
+  function loadZip() { return window.JSZip ? Promise.resolve(window.JSZip) : loadScript('js/vendor/jszip.min.js').then(function () { return window.JSZip; }); }
+  var pdfjsP = null;
+  function loadPdfJs() {
+    if (!pdfjsP) {
+      var dyn = new Function('u', 'return import(u)');
+      pdfjsP = dyn(new URL('js/vendor/pdfjs/pdf.min.js', location.href).href).then(function (m) {
+        m.GlobalWorkerOptions.workerSrc = new URL('js/vendor/pdfjs/pdf.worker.min.js', location.href).href; return m;
+      }).catch(function () { pdfjsP = null; throw new Error('load'); });
+    }
+    return pdfjsP;
+  }
   function readBuf(f) { return f.arrayBuffer ? f.arrayBuffer() : new Promise(function (ok, no) { var r = new FileReader(); r.onload = function () { ok(r.result); }; r.onerror = no; r.readAsArrayBuffer(f); }); }
-  function pdfErr(e) { var m = String(e && e.message || e); return /encrypt/i.test(m) ? 'This PDF is password-protected. Remove the password first, then try again.' : 'This file could not be read as a PDF. It may be damaged.'; }
+  function baseName(n) { return (String(n || 'file').replace(/\.[^.]+$/, '') || 'file').slice(0, 60); }
+  function isPdf(f) { return f.type === 'application/pdf' || /\.pdf$/i.test(f.name); }
+  function isImg(f) { return /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name); }
+  function loadImg(f) {
+    return new Promise(function (ok, no) { var url = URL.createObjectURL(f), img = new Image(); img.onload = function () { ok(img); }; img.onerror = function () { URL.revokeObjectURL(url); no(new Error(f.name + ': this image format is not supported here.')); }; img.src = url; });
+  }
+  function canvasBlob(c, type, q) { return new Promise(function (ok, no) { c.toBlob(function (b) { b ? ok(b) : no(new Error('This browser could not create the file.')); }, type, q); }); }
+  /* Embed any image in a pdf-lib document: JPG/PNG directly, other formats through a canvas. */
+  async function embedImage(doc, f) {
+    var buf = await readBuf(f), t = f.type;
+    try { if (t === 'image/jpeg' || /\.jpe?g$/i.test(f.name)) return await doc.embedJpg(buf); if (t === 'image/png' || /\.png$/i.test(f.name)) return await doc.embedPng(buf); } catch (e) {}
+    var img = await loadImg(f), c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0);
+    var b = await canvasBlob(c, 'image/jpeg', 0.92); return doc.embedJpg(await readBuf(b));
+  }
+  var PAGE = { a4: [595.28, 841.89], letter: [612, 792] };
+  function placeImage(doc, img, size, margin) {
+    if (size === 'fit') { var p = doc.addPage([img.width, img.height]); p.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height }); return; }
+    var dim = PAGE[size] || PAGE.a4, land = img.width > img.height, W = land ? dim[1] : dim[0], H = land ? dim[0] : dim[1], m = margin || 0;
+    var s = Math.min((W - 2 * m) / img.width, (H - 2 * m) / img.height), w = img.width * s, h = img.height * s;
+    doc.addPage([W, H]).drawImage(img, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+  }
+  function pdfErr(e) {
+    var m = String(e && (e.name + ' ' + e.message) || e);
+    if (/load$/.test(m) && e.message === 'load') return 'The tool could not load. Check your connection and try again.';
+    return /encrypt|password/i.test(m) ? 'This PDF is password-protected. Remove the password, then try again.' : 'This file could not be read as a PDF.';
+  }
+  async function openPdfJs(f) { var lib = await loadPdfJs(), buf = await readBuf(f); return lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise; }
+  async function renderPage(page, maxW, scaleCap) {
+    var v1 = page.getViewport({ scale: 1 }), s = Math.min(scaleCap || 2, maxW / v1.width), vp = page.getViewport({ scale: s });
+    var c = document.createElement('canvas'); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvas: c, canvasContext: g, viewport: vp }).promise;
+    return { canvas: c, w: v1.width, h: v1.height };
+  }
+  /* Save one file, or several (each separately plus one .zip). */
+  function filesActions(box, items, zipName) {
+    if (items.length === 1) { fileActions(box, items[0].blob, items[0].name); return; }
+    box.innerHTML = '<div class="list" style="margin-top:12px">' + items.map(function (it, i) { return '<div class="li"><div class="main"><div class="t">' + esc(it.name) + '</div><div class="s">' + fmtBytes(it.blob.size) + '</div></div><a class="del" href="' + URL.createObjectURL(it.blob) + '" download="' + esc(it.name) + '" aria-label="Download ' + esc(it.name) + '">' + I.download + '</a></div>'; }).join('') + '</div><button class="btn accent block" id="zipAll" style="margin-top:12px">' + I.download + 'Download all (.zip)</button><div id="zipOut"></div>';
+    $('#zipAll', box).onclick = function () {
+      var btn = this; btn.disabled = true; btn.textContent = 'Preparing…';
+      loadZip().then(function (Z) { var z = new Z(); items.forEach(function (it) { z.file(it.name, it.blob); }); return z.generateAsync({ type: 'blob', mimeType: 'application/zip' }); })
+        .then(function (b) { btn.classList.add('hidden'); fileActions($('#zipOut', box), b, zipName); }, function () { btn.disabled = false; btn.innerHTML = I.download + 'Download all (.zip)'; toast('Could not create the .zip file'); });
+    };
+  }
+  function picker(accept, multi, label, hint) { return '<label class="drop">' + I.inbox.replace('<svg', '<svg style="width:28px;height:28px;margin-bottom:4px"') + '<b>' + label + '</b><span class="small muted">' + (hint || 'Up to 50 MB per file') + '</span><input type="file" class="sr" id="pf" accept="' + accept + '"' + (multi ? ' multiple' : '') + '></label>'; }
+  function busy(btn, on, txt) { btn.disabled = on; btn.innerHTML = on ? '<span class="spin"></span> Working…' : txt; }
+
+  /* ---------- Word (.docx) ---------- */
+  function xmlEsc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); }
+  /* paras: [{t:text, h:0|1|2, b:bool, pb:bool (page break before)}] */
+  function makeDocx(paras) {
+    return loadZip().then(function (Z) {
+      var z = new Z(), x = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+      z.file('[Content_Types].xml', x + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+      z.file('_rels/.rels', x + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+      var body = paras.map(function (p) {
+        var sz = p.h === 1 ? 36 : p.h === 2 ? 28 : 22, rtl = /[֐-ࣿ]/.test(p.t);
+        var rpr = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Arial"/>' + (p.b || p.h ? '<w:b/>' : '') + (rtl ? '<w:rtl/>' : '') + '<w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/></w:rPr>';
+        var runs = String(p.t).split('\n').map(function (ln, i) { return '<w:r>' + rpr + (i ? '<w:br/>' : '') + '<w:t xml:space="preserve">' + xmlEsc(ln.replace(/\t/g, '    ')) + '</w:t></w:r>'; }).join('');
+        return (p.pb ? '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' : '') + '<w:p><w:pPr>' + (rtl ? '<w:bidi/>' : '') + '<w:spacing w:after="' + (p.h ? 120 : 160) + '" w:line="276" w:lineRule="auto"/></w:pPr>' + runs + '</w:p>';
+      }).join('');
+      z.file('word/document.xml', x + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>');
+      return z.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    });
+  }
+  async function readDocx(f) {
+    var Z = await loadZip(), z;
+    try { z = await Z.loadAsync(await readBuf(f)); } catch (e) { throw new Error('This file could not be read as a Word (.docx) document.'); }
+    var df = z.file('word/document.xml'); if (!df) throw new Error('This file could not be read as a Word (.docx) document.');
+    var doc = new DOMParser().parseFromString(await df.async('string'), 'application/xml'), W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    var ps = doc.getElementsByTagNameNS(W, 'p'), out = [];
+    for (var i = 0; i < ps.length; i++) {
+      var p = ps[i], skip = false;
+      for (var a = p.parentNode; a; a = a.parentNode) if (a.localName === 'Fallback' || (a.localName === 'p' && a.namespaceURI === W)) { skip = true; break; }
+      if (skip) continue;
+      var st = p.getElementsByTagNameNS(W, 'pStyle')[0], sv = st ? (st.getAttributeNS(W, 'val') || st.getAttribute('w:val') || '') : '';
+      var h = /^(title|heading ?1)$/i.test(sv) ? 1 : /^heading ?[2-9]$/i.test(sv) ? 2 : 0;
+      var t = '', pb = false, allB = true, any = false;
+      (function walk(n) {
+        for (var c = n.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType !== 1) continue;
+          var ln = c.localName;
+          if (ln === 'p' || ln === 'pPr' || ln === 'del' || ln === 'instrText') continue;
+          if (ln === 't') { t += c.textContent; any = true; var r = c.parentNode, rp = r && r.getElementsByTagNameNS(W, 'b')[0]; if (!rp || /^(0|false)$/.test(rp.getAttributeNS(W, 'val') || rp.getAttribute('w:val') || '')) allB = false; }
+          else if (ln === 'tab') t += '\t';
+          else if (ln === 'br' || ln === 'cr') { if ((c.getAttributeNS(W, 'type') || c.getAttribute('w:type')) === 'page') pb = true; else t += '\n'; }
+          else walk(c);
+        }
+      })(p);
+      if ((p.getElementsByTagNameNS(W, 'numPr').length || /list/i.test(sv)) && t) t = '•  ' + t;
+      out.push({ t: t, h: h, b: any && allB, pb: pb && out.length > 0 });
+    }
+    while (out.length && !out[out.length - 1].t) out.pop();
+    if (!out.some(function (x) { return x.t.trim(); })) throw new Error('No text was found in this document.');
+    return out;
+  }
+
+  /* ---------- Text to PDF ---------- */
+  var WINANSI = /^[\t\n\r\x20-\x7E\xA0-\xFF€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]*$/;
+  async function textToPdf(paras) {
+    var L = await loadPdfLib(), doc = await L.PDFDocument.create();
+    var W = 595.28, H = 841.89, M = 56, CW = W - 2 * M;
+    if (paras.every(function (p) { return WINANSI.test(p.t); })) {
+      var fr = await doc.embedFont(L.StandardFonts.Helvetica), fb = await doc.embedFont(L.StandardFonts.HelveticaBold);
+      var page = doc.addPage([W, H]), y = H - M;
+      paras.forEach(function (p, pi) {
+        if (p.pb && pi) { page = doc.addPage([W, H]); y = H - M; }
+        var sz = p.h === 1 ? 20 : p.h === 2 ? 15 : 11, f = p.b || p.h ? fb : fr, lh = sz * 1.42;
+        if (p.h && y < H - M) y -= sz * 0.5;
+        var lines = [];
+        String(p.t).replace(/\t/g, '    ').split('\n').forEach(function (raw) {
+          if (!raw) { lines.push(''); return; }
+          var words = raw.split(' '), cur = '';
+          words.forEach(function (w) {
+            var tryL = cur ? cur + ' ' + w : w;
+            if (f.widthOfTextAtSize(tryL, sz) <= CW) { cur = tryL; return; }
+            if (cur) lines.push(cur);
+            while (f.widthOfTextAtSize(w, sz) > CW) { var k = w.length; while (k > 1 && f.widthOfTextAtSize(w.slice(0, k), sz) > CW) k--; lines.push(w.slice(0, k)); w = w.slice(k); }
+            cur = w;
+          });
+          lines.push(cur);
+        });
+        lines.forEach(function (ln) {
+          if (y - lh < M) { page = doc.addPage([W, H]); y = H - M; }
+          y -= lh; if (ln) page.drawText(ln, { x: M, y: y + (lh - sz) / 2, size: sz, font: f, color: L.rgb(0.08, 0.09, 0.11) });
+        });
+        y -= sz * 0.55;
+      });
+    } else {
+      /* Scripts outside the standard PDF fonts (Arabic, Hausa letters and more) are drawn with the device's fonts. */
+      var S2 = 2.1, cw = Math.round(W * S2), ch = Math.round(H * S2), m = Math.round(M * S2), c = document.createElement('canvas'), g = c.getContext('2d');
+      c.width = cw; c.height = ch;
+      var pages = [], yy = 0;
+      function startPage() { g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#fff'; g.fillRect(0, 0, cw, ch); g.fillStyle = '#15171C'; g.textBaseline = 'top'; yy = m; }
+      function newPage() { pages.push(c.toDataURL('image/jpeg', 0.9)); startPage(); }
+      startPage();
+      paras.forEach(function (p, pi) {
+        if (p.pb && pi && yy > m) newPage();
+        var sz = (p.h === 1 ? 20 : p.h === 2 ? 15 : 11) * S2, lh = sz * 1.45, rtl = /[֐-ࣿ]/.test(p.t);
+        g.font = (p.b || p.h ? '700 ' : '400 ') + sz + 'px -apple-system,Roboto,"Noto Sans","Noto Naskh Arabic",Arial,sans-serif';
+        g.direction = rtl ? 'rtl' : 'ltr'; g.textAlign = rtl ? 'right' : 'left';
+        String(p.t).replace(/\t/g, '    ').split('\n').forEach(function (raw) {
+          var words = raw.split(' '), cur = '', lines = [];
+          words.forEach(function (w) { var t = cur ? cur + ' ' + w : w; if (g.measureText(t).width <= cw - 2 * m || !cur) cur = t; else { lines.push(cur); cur = w; } });
+          lines.push(cur);
+          lines.forEach(function (ln) { if (yy + lh > ch - m) newPage(); g.fillText(ln, rtl ? cw - m : m, yy + (lh - sz) / 2); yy += lh; });
+        });
+        yy += sz * 0.55;
+      });
+      pages.push(c.toDataURL('image/jpeg', 0.9));
+      for (var i = 0; i < pages.length; i++) { var im = await doc.embedJpg(pages[i]); doc.addPage([W, H]).drawImage(im, { x: 0, y: 0, width: W, height: H }); }
+    }
+    return new Blob([await doc.save()], { type: 'application/pdf' });
+  }
+
+  /* ================= TOOL: PDF Studio ================= */
+  var PDF_MODES = [['merge', 'Merge'], ['split', 'Split'], ['img2pdf', 'Images to PDF'], ['pdf2img', 'PDF to images'], ['pdf2word', 'PDF to Word'], ['word2pdf', 'Word to PDF'], ['compress', 'Compress'], ['rotate', 'Rotate'], ['number', 'Page numbers']];
   function renderPDF(box) {
-    var mode = S.get('pdfMode', 'merge');
-    box.innerHTML = '<div class="seg" id="pseg2"><button data-m="merge">Merge</button><button data-m="extract">Extract pages</button><button data-m="images">Images to PDF</button><button data-m="rotate">Rotate</button></div><div id="pdfb" style="margin-top:14px"></div><div class="note">Files are processed on your device and are not uploaded.</div>';
-    function setM(m) { mode = m; S.set('pdfMode', m); $$('#pseg2 button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-m') === m); }); P[m]($('#pdfb')); }
-    $$('#pseg2 button').forEach(function (b) { b.onclick = function () { setM(b.getAttribute('data-m')); }; });
-    function picker(accept, multi, label) { return '<label class="drop">' + I.inbox.replace('<svg', '<svg style="width:28px;height:28px;margin-bottom:4px"') + '<b>' + label + '</b><span class="small muted">Up to 50 MB per file</span><input type="file" class="sr" id="pf" accept="' + accept + '"' + (multi ? ' multiple' : '') + '></label>'; }
-    function busy(btn, on, txt) { btn.disabled = on; btn.innerHTML = on ? 'Working…' : txt; }
+    var mode = S.get('pdfMode2', 'merge');
+    box.innerHTML = '<div class="modes" id="pmodes">' + PDF_MODES.map(function (m) { return '<button data-m="' + m[0] + '">' + m[1] + '</button>'; }).join('') + '</div><div id="pdfb" style="margin-top:14px"></div>';
+    function setM(m) { mode = m; S.set('pdfMode2', m); $$('#pmodes button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-m') === m); }); P[m]($('#pdfb')); }
+    $$('#pmodes button').forEach(function (b) { b.onclick = function () { setM(b.getAttribute('data-m')); }; });
+    function fail(e) { $('#pmsg').innerHTML = '<div class="err">' + esc(e && e.message === 'load' ? 'The tool could not load. Check your connection and try again.' : (e && e.message) || 'Something went wrong. Please try again.') + '</div>'; }
+    /* Ordered list of files with move and remove controls */
+    function fileList(b, files, accept, onChange) {
+      $('#pf', b).onchange = function () { Array.prototype.forEach.call(this.files, function (f) { if (!accept(f)) toast(f.name + ' is not supported here'); else if (f.size > MAX_FILE) toast(f.name + ' is larger than 50 MB'); else files.push(f); }); this.value = ''; draw(); };
+      function draw() {
+        $('#pl', b).innerHTML = files.length ? '<div class="list">' + files.map(function (f, i) { return '<div class="li"><div class="main"><div class="t">' + (i + 1) + '. ' + esc(f.name) + '</div><div class="s">' + fmtBytes(f.size) + '</div></div>' + (files.length > 1 ? '<button class="del" data-u="' + i + '" aria-label="Move up">' + I.up + '</button><button class="del" data-d="' + i + '" aria-label="Move down">' + I.down + '</button>' : '') + '<button class="del" data-x="' + i + '" aria-label="Remove">' + I.trash + '</button></div>'; }).join('') + '</div>' : '';
+        $$('[data-u]', b).forEach(function (x) { x.onclick = function () { var i = +x.getAttribute('data-u'); if (i > 0) { files.splice(i - 1, 0, files.splice(i, 1)[0]); draw(); } }; });
+        $$('[data-d]', b).forEach(function (x) { x.onclick = function () { var i = +x.getAttribute('data-d'); if (i < files.length - 1) { files.splice(i + 1, 0, files.splice(i, 1)[0]); draw(); } }; });
+        $$('[data-x]', b).forEach(function (x) { x.onclick = function () { files.splice(+x.getAttribute('data-x'), 1); draw(); }; });
+        $('#pout', b).innerHTML = ''; $('#pmsg', b).innerHTML = ''; onChange();
+      }
+    }
+    function single(b, accept, onPick) {
+      $('#pf', b).onchange = function () {
+        var f = this.files[0]; this.value = ''; if (!f) return;
+        if (!accept(f)) { $('#pinfo', b).innerHTML = '<span class="err">This file type is not supported here.</span>'; return; }
+        if (f.size > MAX_FILE) { $('#pinfo', b).innerHTML = '<span class="err">This file is larger than 50 MB.</span>'; return; }
+        $('#pout', b).innerHTML = ''; $('#pmsg', b).innerHTML = ''; $('#pinfo', b).textContent = f.name + ' · ' + fmtBytes(f.size); onPick(f);
+      };
+    }
+    var shell = function (pick, fields, btn) { return '<div class="card">' + pick + '<div id="pinfo" class="note"></div><div id="pl" style="margin-top:12px"></div>' + (fields || '') + '<button class="btn accent block" id="go" style="margin-top:14px" disabled>' + btn + '</button><div id="pmsg"></div><div id="pout"></div></div>'; };
     var P = {
       merge: function (b) {
         var files = [];
-        b.innerHTML = '<div class="card">' + picker('application/pdf,.pdf', true, 'Choose PDF files') + '<div id="pl" style="margin-top:12px"></div><button class="btn accent block" id="go" style="margin-top:12px" disabled>Merge PDFs</button><div id="pmsg"></div><div id="pout"></div></div>';
-        $('#pf').onchange = function () { Array.prototype.forEach.call(this.files, function (f) { if (f.size > MAX_FILE) toast(f.name + ' is larger than 50 MB'); else files.push(f); }); this.value = ''; list(); };
-        function list() {
-          $('#pl').innerHTML = files.length ? '<div class="list">' + files.map(function (f, i) { return '<div class="li"><div class="main"><div class="t">' + (i + 1) + '. ' + esc(f.name) + '</div><div class="s">' + fmtBytes(f.size) + '</div></div><button class="del" data-u="' + i + '" aria-label="Move up">' + I.up + '</button><button class="del" data-d="' + i + '" aria-label="Move down">' + I.down + '</button><button class="del" data-x="' + i + '" aria-label="Remove">' + I.trash + '</button></div>'; }).join('') + '</div>' : '';
-          $('#go').disabled = files.length < 2; $('#pout').innerHTML = '';
-          $$('[data-u]', b).forEach(function (x) { x.onclick = function () { var i = +x.getAttribute('data-u'); if (i > 0) { var t = files[i]; files[i] = files[i - 1]; files[i - 1] = t; list(); } }; });
-          $$('[data-d]', b).forEach(function (x) { x.onclick = function () { var i = +x.getAttribute('data-d'); if (i < files.length - 1) { var t = files[i]; files[i] = files[i + 1]; files[i + 1] = t; list(); } }; });
-          $$('[data-x]', b).forEach(function (x) { x.onclick = function () { files.splice(+x.getAttribute('data-x'), 1); list(); }; });
-          $('#pmsg').innerHTML = files.length === 1 ? '<div class="note">Add at least one more PDF.</div>' : '';
-        }
-        $('#go').onclick = function () {
+        b.innerHTML = shell(picker('application/pdf,.pdf,image/*', true, 'Choose PDF files or images'), '<div class="field"><label class="f" for="msz">Image pages</label><select class="input" id="msz"><option value="a4">A4</option><option value="letter">Letter</option><option value="fit">Same size as image</option></select></div>', 'Merge to PDF');
+        fileList(b, files, function (f) { return isPdf(f) || isImg(f); }, function () { $('#go').disabled = !files.length; });
+        $('#go').onclick = async function () {
           var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
-          loadPdfLib().then(function (L) {
-            return L.PDFDocument.create().then(function (out) {
-              var chain = Promise.resolve();
-              files.forEach(function (f) { chain = chain.then(function () { return readBuf(f); }).then(function (buf) { return L.PDFDocument.load(buf).catch(function (e) { throw new Error(f.name + ': ' + pdfErr(e)); }); }).then(function (src) { return out.copyPages(src, src.getPageIndices()); }).then(function (pages) { pages.forEach(function (p) { out.addPage(p); }); }); });
-              return chain.then(function () { return out.save(); }).then(function (bytes) { $('#pmsg').innerHTML = '<div class="okmsg">Merged ' + files.length + ' files into ' + out.getPageCount() + ' pages (' + fmtBytes(bytes.length) + ').</div>'; fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), 'acted-merged.pdf'); });
-            });
-          }).catch(function (e) { $('#pmsg').innerHTML = '<div class="err">' + esc(e.message === 'load' ? 'The PDF tools could not load. Check your connection and try again.' : e.message) + '</div>'; }).then(function () { busy(btn, false, 'Merge PDFs'); });
+          try {
+            var L = await loadPdfLib(), out = await L.PDFDocument.create(), sz = $('#msz').value;
+            for (var i = 0; i < files.length; i++) {
+              var f = files[i];
+              if (isPdf(f)) {
+                var src; try { src = await L.PDFDocument.load(await readBuf(f)); } catch (e) { throw new Error(f.name + ': ' + pdfErr(e)); }
+                (await out.copyPages(src, src.getPageIndices())).forEach(function (p) { out.addPage(p); });
+              } else placeImage(out, await embedImage(out, f), sz, sz === 'fit' ? 0 : 28);
+            }
+            var bytes = await out.save();
+            $('#pmsg').innerHTML = '<div class="okmsg">PDF ready · ' + out.getPageCount() + ' page' + (out.getPageCount() > 1 ? 's' : '') + ' · ' + fmtBytes(bytes.length) + '</div>';
+            fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), files.length === 1 ? baseName(files[0].name) + '.pdf' : 'acted-merged.pdf');
+          } catch (e) { fail(e); }
+          busy(btn, false, 'Merge to PDF');
         };
       },
-      extract: function (b) {
+      split: function (b) {
         var file = null, count = 0;
-        b.innerHTML = '<div class="card">' + picker('application/pdf,.pdf', false, 'Choose a PDF') + '<div id="pinfo" class="note"></div><div class="field" style="margin-top:12px"><label class="f" for="pr">Pages to keep</label><input class="input" id="pr" placeholder="e.g. 1-3, 5, 8"></div><button class="btn accent block" id="go" style="margin-top:12px" disabled>Create PDF</button><div id="pmsg"></div><div id="pout"></div></div>';
-        $('#pf').onchange = function () {
-          var f = this.files[0]; if (!f) return; if (f.size > MAX_FILE) { toast('File is larger than 50 MB'); return; }
-          $('#pinfo').textContent = 'Reading…';
-          loadPdfLib().then(function (L) { return readBuf(f).then(function (buf) { return L.PDFDocument.load(buf); }); }).then(function (d) { file = f; count = d.getPageCount(); $('#pinfo').textContent = f.name + ' · ' + count + ' pages'; $('#go').disabled = false; }, function (e) { $('#pinfo').innerHTML = '<span class="err">' + esc(e.message === 'load' ? 'The PDF tools could not load.' : pdfErr(e)) + '</span>'; });
-        };
-        $('#go').onclick = function () {
-          var idx = parseRanges($('#pr').value, count);
-          if (!idx) { $('#pmsg').innerHTML = '<div class="err">Enter pages between 1 and ' + count + ', for example 1-3, 5.</div>'; return; }
+        b.innerHTML = shell(picker('application/pdf,.pdf', false, 'Choose a PDF'), '<div class="field"><label class="f" for="sm">Split</label><select class="input" id="sm"><option value="range">Keep selected pages</option><option value="each">Every page as its own PDF</option></select></div><div class="field" id="srf"><label class="f" for="pr">Pages</label><input class="input" id="pr" placeholder="e.g. 1-3, 5, 8"></div>', 'Split PDF');
+        $('#sm').onchange = function () { $('#srf').classList.toggle('hidden', this.value === 'each'); };
+        single(b, isPdf, function (f) {
+          loadPdfLib().then(function (L) { return readBuf(f).then(function (buf) { return L.PDFDocument.load(buf); }); }).then(function (d) { file = f; count = d.getPageCount(); $('#pinfo').textContent = f.name + ' · ' + count + ' page' + (count > 1 ? 's' : ''); $('#go').disabled = false; }, function (e) { $('#pinfo').innerHTML = '<span class="err">' + esc(pdfErr(e)) + '</span>'; });
+        });
+        $('#go').onclick = async function () {
+          var each = $('#sm').value === 'each', idx = each ? null : parseRanges($('#pr').value, count);
+          if (!each && !idx) { $('#pmsg').innerHTML = '<div class="err">Enter pages between 1 and ' + count + ', for example 1-3, 5.</div>'; return; }
           var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
-          loadPdfLib().then(function (L) { return readBuf(file).then(function (buf) { return L.PDFDocument.load(buf); }).then(function (src) { return L.PDFDocument.create().then(function (out) { return out.copyPages(src, idx).then(function (pages) { pages.forEach(function (p) { out.addPage(p); }); return out.save(); }); }); }); })
-            .then(function (bytes) { $('#pmsg').innerHTML = '<div class="okmsg">New PDF with ' + idx.length + ' page' + (idx.length > 1 ? 's' : '') + '.</div>'; fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), 'acted-pages.pdf'); }, function (e) { $('#pmsg').innerHTML = '<div class="err">' + esc(pdfErr(e)) + '</div>'; })
-            .then(function () { busy(btn, false, 'Create PDF'); });
+          try {
+            var L = await loadPdfLib(), src = await L.PDFDocument.load(await readBuf(file)), nm = baseName(file.name), items = [];
+            var groups = each ? src.getPageIndices().map(function (i) { return [i]; }) : [idx];
+            for (var g = 0; g < groups.length; g++) {
+              var out = await L.PDFDocument.create(); (await out.copyPages(src, groups[g])).forEach(function (p) { out.addPage(p); });
+              items.push({ blob: new Blob([await out.save()], { type: 'application/pdf' }), name: nm + (each ? '-page-' + (groups[g][0] + 1) : '-pages') + '.pdf' });
+            }
+            $('#pmsg').innerHTML = '<div class="okmsg">' + (each ? items.length + ' PDFs ready' : 'PDF ready · ' + idx.length + ' page' + (idx.length > 1 ? 's' : '')) + '</div>';
+            filesActions($('#pout'), items, nm + '-pages.zip');
+          } catch (e) { fail({ message: pdfErr(e) }); }
+          busy(btn, false, 'Split PDF');
         };
       },
-      images: function (b) {
+      img2pdf: function (b) {
         var files = [];
-        b.innerHTML = '<div class="card">' + picker('image/jpeg,image/png', true, 'Choose JPG or PNG images') + '<div id="pl" style="margin-top:12px"></div><div class="field"><label class="f" for="psz">Page size</label><select class="input" id="psz"><option value="fit">Fit to each image</option><option value="a4">A4</option></select></div><button class="btn accent block" id="go" style="margin-top:12px" disabled>Create PDF</button><div id="pmsg"></div><div id="pout"></div></div>';
-        $('#pf').onchange = function () { Array.prototype.forEach.call(this.files, function (f) { if (!/image\/(jpeg|png)/.test(f.type)) toast(f.name + ' is not a JPG or PNG'); else if (f.size > MAX_FILE) toast(f.name + ' is too large'); else files.push(f); }); this.value = ''; list(); };
-        function list() { $('#pl').innerHTML = files.length ? '<div class="list">' + files.map(function (f, i) { return '<div class="li"><div class="main"><div class="t">' + (i + 1) + '. ' + esc(f.name) + '</div><div class="s">' + fmtBytes(f.size) + '</div></div><button class="del" data-x="' + i + '" aria-label="Remove">' + I.trash + '</button></div>'; }).join('') + '</div>' : ''; $('#go').disabled = !files.length; $('#pout').innerHTML = ''; $$('[data-x]', b).forEach(function (x) { x.onclick = function () { files.splice(+x.getAttribute('data-x'), 1); list(); }; }); }
-        $('#go').onclick = function () {
-          var btn = this, a4 = $('#psz').value === 'a4'; busy(btn, true); $('#pmsg').innerHTML = '';
-          loadPdfLib().then(function (L) {
-            return L.PDFDocument.create().then(function (out) {
-              var chain = Promise.resolve();
-              files.forEach(function (f) {
-                chain = chain.then(function () { return readBuf(f); }).then(function (buf) { return (f.type === 'image/png' ? out.embedPng(buf) : out.embedJpg(buf)).catch(function () { throw new Error(f.name + ' could not be read.'); }); }).then(function (img) {
-                  if (!a4) { var p = out.addPage([img.width, img.height]); p.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height }); return; }
-                  var W = 595.28, H = 841.89, m = 28, s = Math.min((W - 2 * m) / img.width, (H - 2 * m) / img.height, 1), w = img.width * s, h = img.height * s;
-                  out.addPage([W, H]).drawImage(img, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
-                });
+        b.innerHTML = shell(picker('image/*', true, 'Choose images', 'JPG, PNG, WebP · up to 50 MB each'), '<div class="grid2 field"><div><label class="f" for="isz">Page size</label><select class="input" id="isz"><option value="a4">A4</option><option value="letter">Letter</option><option value="fit">Same as image</option></select></div><div><label class="f" for="imr">Margin</label><select class="input" id="imr"><option value="28">Small</option><option value="0">None</option><option value="56">Large</option></select></div></div>', 'Create PDF');
+        fileList(b, files, isImg, function () { $('#go').disabled = !files.length; });
+        $('#go').onclick = async function () {
+          var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
+          try {
+            var L = await loadPdfLib(), out = await L.PDFDocument.create(), sz = $('#isz').value, mg = +$('#imr').value;
+            for (var i = 0; i < files.length; i++) placeImage(out, await embedImage(out, files[i]), sz, mg);
+            var bytes = await out.save();
+            $('#pmsg').innerHTML = '<div class="okmsg">PDF ready · ' + files.length + ' page' + (files.length > 1 ? 's' : '') + ' · ' + fmtBytes(bytes.length) + '</div>';
+            fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), files.length === 1 ? baseName(files[0].name) + '.pdf' : 'acted-images.pdf');
+          } catch (e) { fail(e); }
+          busy(btn, false, 'Create PDF');
+        };
+      },
+      pdf2img: function (b) {
+        var file = null;
+        b.innerHTML = shell(picker('application/pdf,.pdf', false, 'Choose a PDF'), '<div class="grid2 field"><div><label class="f" for="ifm">Format</label><select class="input" id="ifm"><option value="image/jpeg">JPG</option><option value="image/png">PNG</option></select></div><div><label class="f" for="iqu">Quality</label><select class="input" id="iqu"><option value="1600">High</option><option value="2400">Very high</option><option value="1000">Standard</option></select></div></div><div class="field"><label class="f" for="pr">Pages (optional)</label><input class="input" id="pr" placeholder="All pages"></div>', 'Convert to images');
+        single(b, isPdf, function (f) { file = f; $('#go').disabled = false; });
+        $('#go').onclick = async function () {
+          var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
+          try {
+            var doc = await openPdfJs(file), n = doc.numPages, idx = $('#pr').value.trim() ? parseRanges($('#pr').value, n) : null;
+            if ($('#pr').value.trim() && !idx) throw new Error('Enter pages between 1 and ' + n + ', for example 1-3, 5.');
+            idx = idx || Array.from({ length: n }, function (_, i) { return i; });
+            var fmt = $('#ifm').value, ext = fmt === 'image/png' ? 'png' : 'jpg', items = [], nm = baseName(file.name);
+            for (var k = 0; k < idx.length; k++) {
+              btn.innerHTML = '<span class="spin"></span> Page ' + (k + 1) + ' of ' + idx.length;
+              var r = await renderPage(await doc.getPage(idx[k] + 1), +$('#iqu').value, 4);
+              items.push({ blob: await canvasBlob(r.canvas, fmt, 0.9), name: nm + '-page-' + (idx[k] + 1) + '.' + ext });
+              r.canvas.width = r.canvas.height = 0;
+            }
+            $('#pmsg').innerHTML = '<div class="okmsg">' + items.length + ' image' + (items.length > 1 ? 's' : '') + ' ready</div>' + (items.length ? '<img class="preview" alt="First page" src="' + URL.createObjectURL(items[0].blob) + '">' : '');
+            filesActions($('#pout'), items, nm + '-images.zip');
+          } catch (e) { fail(e.message === 'load' ? e : { message: /Enter pages/.test(e.message) ? e.message : pdfErr(e) }); }
+          busy(btn, false, 'Convert to images');
+        };
+      },
+      pdf2word: function (b) {
+        var file = null;
+        b.innerHTML = shell(picker('application/pdf,.pdf', false, 'Choose a PDF'), '', 'Convert to Word');
+        single(b, isPdf, function (f) { file = f; $('#go').disabled = false; });
+        $('#go').onclick = async function () {
+          var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
+          try {
+            var doc = await openPdfJs(file), paras = [], chars = 0;
+            for (var pn = 1; pn <= doc.numPages; pn++) {
+              btn.innerHTML = '<span class="spin"></span> Page ' + pn + ' of ' + doc.numPages;
+              var tc = await (await doc.getPage(pn)).getTextContent(), lines = [], cur = null;
+              tc.items.forEach(function (it) {
+                if (typeof it.str !== 'string') return;
+                var y = it.transform[5], x = it.transform[4], h = Math.abs(it.transform[3]) || it.height || 10;
+                if (!cur || Math.abs(y - cur.y) > h * 0.5) { cur = { y: y, h: h, t: '', x2: x }; lines.push(cur); }
+                else if (it.str && x - cur.x2 > h * 0.2 && !/\s$/.test(cur.t) && !/^\s/.test(it.str)) cur.t += ' ';
+                cur.t += it.str; cur.x2 = x + (it.width || 0); if (it.hasEOL) cur = null;
               });
-              return chain.then(function () { return out.save(); });
-            });
-          }).then(function (bytes) { $('#pmsg').innerHTML = '<div class="okmsg">PDF created with ' + files.length + ' page' + (files.length > 1 ? 's' : '') + ' (' + fmtBytes(bytes.length) + ').</div>'; fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), 'acted-images.pdf'); }, function (e) { $('#pmsg').innerHTML = '<div class="err">' + esc(e.message === 'load' ? 'The PDF tools could not load. Check your connection.' : e.message) + '</div>'; })
-            .then(function () { busy(btn, false, 'Create PDF'); });
+              var para = null, first = true;
+              lines.forEach(function (ln, i) {
+                var t = ln.t.replace(/\s+/g, ' ').trim(), prev = lines[i - 1];
+                if (!t) { para = null; return; }
+                var gap = prev ? prev.y - ln.y : 0;
+                if (!para || gap > ln.h * 1.9 || gap < 0) { para = { t: t, h: 0, b: false, pb: first && pn > 1 }; paras.push(para); first = false; }
+                else para.t += (/-$/.test(para.t) ? '' : ' ') + t;
+                chars += t.length;
+              });
+            }
+            if (!chars) throw new Error('No text was found in this PDF. Scanned pages contain images, not text.');
+            var blob = await makeDocx(paras);
+            $('#pmsg').innerHTML = '<div class="okmsg">Word document ready · ' + doc.numPages + ' page' + (doc.numPages > 1 ? 's' : '') + '</div>';
+            fileActions($('#pout'), blob, baseName(file.name) + '.docx');
+          } catch (e) { fail(e.message === 'load' || /No text/.test(e.message) ? e : { message: pdfErr(e) }); }
+          busy(btn, false, 'Convert to Word');
+        };
+      },
+      word2pdf: function (b) {
+        var file = null;
+        b.innerHTML = shell(picker('.docx,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain', false, 'Choose a Word document', 'Word (.docx) or text (.txt)'), '', 'Convert to PDF');
+        single(b, function (f) { return /\.(docx|txt)$/i.test(f.name); }, function (f) { file = f; $('#go').disabled = false; });
+        $('#go').onclick = async function () {
+          var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
+          try {
+            var paras = /\.txt$/i.test(file.name) ? (await file.text()).replace(/\r\n?/g, '\n').split(/\n{2,}/).map(function (t) { return { t: t, h: 0 }; }) : await readDocx(file);
+            var blob = await textToPdf(paras), L = await loadPdfLib(), n = (await L.PDFDocument.load(await readBuf(blob))).getPageCount();
+            $('#pmsg').innerHTML = '<div class="okmsg">PDF ready · ' + n + ' page' + (n > 1 ? 's' : '') + ' · ' + fmtBytes(blob.size) + '</div>';
+            fileActions($('#pout'), blob, baseName(file.name) + '.pdf');
+          } catch (e) { fail(e); }
+          busy(btn, false, 'Convert to PDF');
+        };
+      },
+      compress: function (b) {
+        var file = null;
+        b.innerHTML = shell(picker('application/pdf,.pdf', false, 'Choose a PDF'), '<div class="field"><label class="f" for="cl">Compression</label><select class="input" id="cl"><option value="1.5|0.6">Recommended</option><option value="1.1|0.45">Strong (smallest file)</option><option value="2|0.75">Light (best quality)</option></select></div>', 'Compress PDF');
+        single(b, isPdf, function (f) { file = f; $('#go').disabled = false; });
+        $('#go').onclick = async function () {
+          var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
+          try {
+            var lv = $('#cl').value.split('|'), sc = +lv[0], q = +lv[1];
+            var doc = await openPdfJs(file), L = await loadPdfLib(), out = await L.PDFDocument.create();
+            for (var pn = 1; pn <= doc.numPages; pn++) {
+              btn.innerHTML = '<span class="spin"></span> Page ' + pn + ' of ' + doc.numPages;
+              var r = await renderPage(await doc.getPage(pn), 99999, sc), jb = await canvasBlob(r.canvas, 'image/jpeg', q), im = await out.embedJpg(await readBuf(jb));
+              out.addPage([r.w, r.h]).drawImage(im, { x: 0, y: 0, width: r.w, height: r.h }); r.canvas.width = r.canvas.height = 0;
+            }
+            var bytes = await out.save(), pct = Math.round((1 - bytes.length / file.size) * 100);
+            if (pct < 3) { $('#pmsg').innerHTML = '<div class="note">This PDF is already compressed. No smaller version could be made.</div>'; }
+            else {
+              $('#pmsg').innerHTML = '<div class="result"><div class="kv"><span>Before</span><b>' + fmtBytes(file.size) + '</b></div><div class="kv"><span>After</span><b>' + fmtBytes(bytes.length) + '</b></div><div class="kv"><span>Saved</span><b>' + pct + '%</b></div></div>';
+              fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), baseName(file.name) + '-compressed.pdf');
+            }
+          } catch (e) { fail(e.message === 'load' ? e : { message: pdfErr(e) }); }
+          busy(btn, false, 'Compress PDF');
         };
       },
       rotate: function (b) {
         var file = null;
-        b.innerHTML = '<div class="card">' + picker('application/pdf,.pdf', false, 'Choose a PDF') + '<div id="pinfo" class="note"></div><div class="field" style="margin-top:12px"><label class="f" for="pa">Rotate all pages</label><select class="input" id="pa"><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">90° anticlockwise</option></select></div><button class="btn accent block" id="go" style="margin-top:12px" disabled>Rotate PDF</button><div id="pmsg"></div><div id="pout"></div></div>';
-        $('#pf').onchange = function () { var f = this.files[0]; if (!f) return; if (f.size > MAX_FILE) { toast('File is larger than 50 MB'); return; } file = f; $('#pinfo').textContent = f.name + ' · ' + fmtBytes(f.size); $('#go').disabled = false; $('#pout').innerHTML = ''; };
-        $('#go').onclick = function () {
+        b.innerHTML = shell(picker('application/pdf,.pdf', false, 'Choose a PDF'), '<div class="grid2 field"><div><label class="f" for="pa">Rotate</label><select class="input" id="pa"><option value="90">90° right</option><option value="270">90° left</option><option value="180">180°</option></select></div><div><label class="f" for="pr">Pages</label><input class="input" id="pr" placeholder="All pages"></div></div>', 'Rotate PDF');
+        single(b, isPdf, function (f) { file = f; $('#go').disabled = false; });
+        $('#go').onclick = async function () {
           var btn = this, ang = +$('#pa').value; busy(btn, true); $('#pmsg').innerHTML = '';
-          loadPdfLib().then(function (L) { return readBuf(file).then(function (buf) { return L.PDFDocument.load(buf); }).then(function (d) { d.getPages().forEach(function (p) { p.setRotation(L.degrees((p.getRotation().angle + ang) % 360)); }); return d.save(); }); })
-            .then(function (bytes) { $('#pmsg').innerHTML = '<div class="okmsg">All pages rotated.</div>'; fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), 'acted-rotated.pdf'); }, function (e) { $('#pmsg').innerHTML = '<div class="err">' + esc(pdfErr(e)) + '</div>'; })
-            .then(function () { busy(btn, false, 'Rotate PDF'); });
+          try {
+            var L = await loadPdfLib(), d = await L.PDFDocument.load(await readBuf(file)), pages = d.getPages();
+            var idx = $('#pr').value.trim() ? parseRanges($('#pr').value, pages.length) : pages.map(function (_, i) { return i; });
+            if (!idx) throw new Error('range');
+            idx.forEach(function (i) { var p = pages[i]; p.setRotation(L.degrees((p.getRotation().angle + ang) % 360)); });
+            var bytes = await d.save();
+            $('#pmsg').innerHTML = '<div class="okmsg">' + idx.length + ' page' + (idx.length > 1 ? 's' : '') + ' rotated</div>';
+            fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), baseName(file.name) + '-rotated.pdf');
+          } catch (e) { fail({ message: e.message === 'range' ? 'Enter pages that exist in this PDF, for example 1-3, 5.' : pdfErr(e) }); }
+          busy(btn, false, 'Rotate PDF');
+        };
+      },
+      number: function (b) {
+        var file = null;
+        b.innerHTML = shell(picker('application/pdf,.pdf', false, 'Choose a PDF'), '<div class="grid2 field"><div><label class="f" for="np">Position</label><select class="input" id="np"><option value="bc">Bottom centre</option><option value="br">Bottom right</option><option value="bl">Bottom left</option><option value="tr">Top right</option></select></div><div><label class="f" for="nf">Style</label><select class="input" id="nf"><option value="n">1</option><option value="p">Page 1 of 9</option><option value="d">- 1 -</option></select></div></div><div class="field"><label class="f" for="ns">Start at</label><input class="input" id="ns" inputmode="numeric" value="1"></div>', 'Add page numbers');
+        single(b, isPdf, function (f) { file = f; $('#go').disabled = false; });
+        $('#go').onclick = async function () {
+          var btn = this; busy(btn, true); $('#pmsg').innerHTML = '';
+          try {
+            var L = await loadPdfLib(), d = await L.PDFDocument.load(await readBuf(file)), f = await d.embedFont(L.StandardFonts.Helvetica), pages = d.getPages();
+            var pos = $('#np').value, sty = $('#nf').value, st = Math.max(0, Math.round(num($('#ns').value)) || 1), tot = pages.length + st - 1;
+            pages.forEach(function (p, i) {
+              var n = i + st, t = sty === 'p' ? 'Page ' + n + ' of ' + tot : sty === 'd' ? '- ' + n + ' -' : String(n);
+              var box = p.getCropBox ? p.getCropBox() : { x: 0, y: 0, width: p.getWidth(), height: p.getHeight() }, sz = 10, w = f.widthOfTextAtSize(t, sz), m = 28;
+              var x = pos === 'bc' ? box.x + (box.width - w) / 2 : pos === 'bl' ? box.x + m : box.x + box.width - m - w, y = pos === 'tr' ? box.y + box.height - m : box.y + m - 4;
+              p.drawText(t, { x: x, y: y, size: sz, font: f, color: L.rgb(0.2, 0.2, 0.22) });
+            });
+            var bytes = await d.save();
+            $('#pmsg').innerHTML = '<div class="okmsg">Page numbers added to ' + pages.length + ' page' + (pages.length > 1 ? 's' : '') + '</div>';
+            fileActions($('#pout'), new Blob([bytes], { type: 'application/pdf' }), baseName(file.name) + '-numbered.pdf');
+          } catch (e) { fail({ message: pdfErr(e) }); }
+          busy(btn, false, 'Add page numbers');
         };
       }
     };
@@ -715,45 +1030,161 @@
 
   /* ================= TOOL: Image Tools ================= */
   function renderImage(box) {
-    var src = null, srcFile = null;
-    var st = S.get('img', { fmt: 'image/jpeg', q: 80, w: '' });
-    box.innerHTML = '<div class="card"><label class="drop">' + I.image.replace('<svg', '<svg style="width:28px;height:28px;margin-bottom:4px"') + '<b>Choose an image</b><span class="small muted">JPG, PNG or WebP</span><input type="file" class="sr" id="if" accept="image/*"></label><div id="iinfo" class="note"></div>' +
-      '<div class="grid2 field" style="margin-top:12px"><div><label class="f" for="ifmt">Format</label><select class="input" id="ifmt"><option value="image/jpeg">JPG</option><option value="image/png">PNG</option><option value="image/webp">WebP</option></select></div><div><label class="f" for="iw">Max width (px)</label><input class="input" id="iw" inputmode="numeric" placeholder="Original"></div></div>' +
-      '<div class="field" id="iqf"><label class="f" for="iq">Quality: <span id="iqv"></span>%</label><input type="range" id="iq" min="30" max="100" step="5" style="width:100%"></div>' +
-      '<button class="btn accent block" id="igo" style="margin-top:12px" disabled>Process image</button><div id="imsg"></div><img class="preview hidden" id="iprev" alt="Processed image preview"><div id="iout"></div></div><div class="note">Images are processed on your device and are not uploaded.</div>';
-    $('#ifmt').value = st.fmt; $('#iq').value = st.q; $('#iqv').textContent = st.q; $('#iw').value = st.w;
-    function syncQ() { $('#iqf').classList.toggle('hidden', $('#ifmt').value === 'image/png'); }
-    syncQ();
+    var files = [], st = Object.assign({ mode: 'pct', pct: 100, w: '', h: '', lock: true, fmt: 'same', q: 80, kb: '', rot: 0, flip: false }, S.get('img2', {}));
+    box.innerHTML = '<div class="card"><label class="drop">' + I.image.replace('<svg', '<svg style="width:28px;height:28px;margin-bottom:4px"') + '<b>Choose images</b><span class="small muted">JPG, PNG, WebP · up to 50 MB each</span><input type="file" class="sr" id="if" accept="image/*" multiple></label><div id="il" style="margin-top:12px"></div></div>' +
+      '<h2>Resize</h2><div class="card"><div class="seg" id="rmode"><button data-r="pct">Percentage</button><button data-r="px">Dimensions</button></div>' +
+      '<div id="rpct" style="margin-top:14px"><label class="f" for="rp">Size: <span id="rpv"></span>% of original</label><input type="range" id="rp" min="5" max="100" step="5" style="width:100%"><div class="note" id="rpd"></div></div>' +
+      '<div id="rpx" style="margin-top:14px"><div class="dims"><div><label class="f" for="rw">Width (px)</label><input class="input" id="rw" inputmode="numeric" placeholder="Width"></div><span class="x">×</span><div><label class="f" for="rh">Height (px)</label><input class="input" id="rh" inputmode="numeric" placeholder="Height"></div></div><label class="tog" style="margin-top:10px"><input type="checkbox" id="rl"> Keep aspect ratio</label></div></div>' +
+      '<h2>Output</h2><div class="card"><div class="grid2"><div><label class="f" for="ifmt">Format</label><select class="input" id="ifmt"><option value="same">Original</option><option value="image/jpeg">JPG</option><option value="image/png">PNG</option><option value="image/webp">WebP</option></select></div><div><label class="f" for="ikb">Max file size (KB)</label><input class="input" id="ikb" inputmode="numeric" placeholder="No limit"></div></div>' +
+      '<div class="field" id="iqf" style="margin-top:12px"><label class="f" for="iq">Quality: <span id="iqv"></span>%</label><input type="range" id="iq" min="10" max="100" step="5" style="width:100%"></div>' +
+      '<div class="field"><label class="f">Rotate and flip</label><div class="row wrap"><button class="btn ghost" id="irl" aria-label="Rotate left">⟲ Left</button><button class="btn ghost" id="irr" aria-label="Rotate right">⟳ Right</button><button class="btn ghost" id="ifl">⇋ Flip</button><span class="muted small" id="irs"></span></div></div></div>' +
+      '<button class="btn accent block" id="igo" style="margin-top:14px" disabled>Process images</button><div id="imsg"></div><div id="iout"></div>';
+    function save() { S.set('img2', st); }
+    function setMode(m) { st.mode = m; save(); $$('#rmode button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-r') === m); }); $('#rpct').classList.toggle('hidden', m !== 'pct'); $('#rpx').classList.toggle('hidden', m !== 'px'); }
+    $$('#rmode button').forEach(function (b) { b.onclick = function () { setMode(b.getAttribute('data-r')); }; });
+    setMode(st.mode);
+    $('#rp').value = st.pct; $('#rw').value = st.w; $('#rh').value = st.h; $('#rl').checked = st.lock; $('#ifmt').value = st.fmt; $('#iq').value = st.q; $('#ikb').value = st.kb;
+    function first() { return files[0] && files[0].img; }
+    function pctInfo() { $('#rpv').textContent = st.pct; var f = first(); $('#rpd').textContent = f ? Math.max(1, Math.round(f.naturalWidth * st.pct / 100)) + ' × ' + Math.max(1, Math.round(f.naturalHeight * st.pct / 100)) + ' px' + (files.length > 1 ? ' (first image)' : '') : ''; }
+    function syncQ() { $('#iqv').textContent = st.q; $('#iqf').classList.toggle('hidden', st.fmt === 'image/png' || !!st.kb); }
+    function rotInfo() { $('#irs').textContent = (st.rot ? st.rot + '°' : '') + (st.flip ? (st.rot ? ' · ' : '') + 'flipped' : ''); }
+    pctInfo(); syncQ(); rotInfo();
+    $('#rp').oninput = function () { st.pct = +this.value; save(); pctInfo(); };
+    $('#rw').oninput = function () { st.w = this.value; var f = first(), v = num(this.value); if (st.lock && f && v > 0) { st.h = String(Math.round(v * f.naturalHeight / f.naturalWidth)); $('#rh').value = st.h; } save(); };
+    $('#rh').oninput = function () { st.h = this.value; var f = first(), v = num(this.value); if (st.lock && f && v > 0) { st.w = String(Math.round(v * f.naturalWidth / f.naturalHeight)); $('#rw').value = st.w; } save(); };
+    $('#rl').onchange = function () { st.lock = this.checked; save(); };
     $('#ifmt').onchange = function () { st.fmt = this.value; save(); syncQ(); };
-    $('#iq').oninput = function () { st.q = +this.value; $('#iqv').textContent = this.value; save(); };
-    $('#iw').oninput = function () { st.w = this.value; save(); };
+    $('#iq').oninput = function () { st.q = +this.value; save(); syncQ(); };
+    $('#ikb').oninput = function () { st.kb = this.value.replace(/[^\d.]/g, ''); save(); syncQ(); };
+    $('#irl').onclick = function () { st.rot = (st.rot + 270) % 360; save(); rotInfo(); };
+    $('#irr').onclick = function () { st.rot = (st.rot + 90) % 360; save(); rotInfo(); };
+    $('#ifl').onclick = function () { st.flip = !st.flip; save(); rotInfo(); };
     $('#if').onchange = function () {
-      var f = this.files[0]; if (!f) return;
-      if (!/^image\//.test(f.type)) { $('#iinfo').innerHTML = '<span class="err">Please choose an image file.</span>'; return; }
-      if (f.size > MAX_FILE) { $('#iinfo').innerHTML = '<span class="err">This image is larger than 50 MB.</span>'; return; }
-      var img = new Image(), url = URL.createObjectURL(f);
-      img.onload = function () { src = img; srcFile = f; $('#iinfo').textContent = f.name + ' · ' + img.naturalWidth + ' × ' + img.naturalHeight + ' px · ' + fmtBytes(f.size); $('#igo').disabled = false; $('#iout').innerHTML = ''; $('#iprev').classList.add('hidden'); };
-      img.onerror = function () { $('#iinfo').innerHTML = '<span class="err">This image format is not supported here.</span>'; };
-      img.src = url;
+      var picked = Array.prototype.slice.call(this.files); this.value = '';
+      Promise.all(picked.map(function (f) {
+        if (!isImg(f)) { toast(f.name + ' is not an image'); return null; }
+        if (f.size > MAX_FILE) { toast(f.name + ' is larger than 50 MB'); return null; }
+        return loadImg(f).then(function (img) { return { f: f, img: img }; }, function (e) { toast(e.message); return null; });
+      })).then(function (rs) {
+        rs.forEach(function (r) { if (r) files.push(r); });
+        var f0 = first(); if (f0 && !st.w && !st.h) { $('#rw').placeholder = f0.naturalWidth; $('#rh').placeholder = f0.naturalHeight; }
+        draw(); pctInfo();
+      });
     };
-    $('#igo').onclick = function () {
-      if (!src) return;
-      var maxW = Math.round(num($('#iw').value)), w = src.naturalWidth, h = src.naturalHeight;
-      if ($('#iw').value && (isNaN(maxW) || maxW < 16 || maxW > 10000)) { $('#imsg').innerHTML = '<div class="err">Width must be between 16 and 10,000 pixels.</div>'; return; }
-      if (maxW && maxW < w) { h = Math.round(h * maxW / w); w = maxW; }
-      var c = document.createElement('canvas'); c.width = w; c.height = h; var g = c.getContext('2d');
-      var fmt = $('#ifmt').value;
-      if (fmt === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); }
-      g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, w, h);
-      c.toBlob(function (blob) {
-        if (!blob || (fmt === 'image/webp' && blob.type !== 'image/webp')) { $('#imsg').innerHTML = '<div class="err">This browser cannot save that format. Choose JPG or PNG.</div>'; return; }
-        var ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[fmt], diff = Math.round((1 - blob.size / srcFile.size) * 100);
-        $('#imsg').innerHTML = '<div class="result"><div class="kv"><span>Before</span><b>' + fmtBytes(srcFile.size) + ' · ' + src.naturalWidth + '×' + src.naturalHeight + '</b></div><div class="kv"><span>After</span><b>' + fmtBytes(blob.size) + ' · ' + w + '×' + h + '</b></div><div class="kv"><span>Change</span><b>' + (diff >= 0 ? diff + '% smaller' : Math.abs(diff) + '% larger') + '</b></div></div>' + (diff < 0 ? '<div class="note">The new file is larger. Try JPG or WebP with a lower quality.</div>' : '');
-        $('#iprev').src = URL.createObjectURL(blob); $('#iprev').classList.remove('hidden');
-        fileActions($('#iout'), blob, (srcFile.name.replace(/\.[^.]+$/, '') || 'image') + '-acted.' + ext);
-      }, fmt, fmt === 'image/png' ? undefined : st.q / 100);
+    function draw() {
+      $('#il').innerHTML = files.length ? '<div class="list">' + files.map(function (x, i) { return '<div class="li"><img class="thumb" src="' + x.img.src + '" alt=""><div class="main"><div class="t">' + esc(x.f.name) + '</div><div class="s">' + x.img.naturalWidth + ' × ' + x.img.naturalHeight + ' · ' + fmtBytes(x.f.size) + '</div></div><button class="del" data-x="' + i + '" aria-label="Remove">' + I.trash + '</button></div>'; }).join('') + '</div>' : '';
+      $$('[data-x]', $('#il')).forEach(function (b) { b.onclick = function () { files.splice(+b.getAttribute('data-x'), 1); draw(); pctInfo(); }; });
+      $('#igo').disabled = !files.length; $('#igo').textContent = files.length > 1 ? 'Process ' + files.length + ' images' : 'Process image';
+      $('#iout').innerHTML = ''; $('#imsg').innerHTML = '';
+    }
+    function target(img) {
+      var w0 = img.naturalWidth, h0 = img.naturalHeight, w = w0, h = h0;
+      if (st.mode === 'pct') { w = w0 * st.pct / 100; h = h0 * st.pct / 100; }
+      else {
+        var W = num(st.w), H = num(st.h);
+        if (W > 0 && H > 0) { if (st.lock) { var s = Math.min(W / w0, H / h0); w = w0 * s; h = h0 * s; } else { w = W; h = H; } }
+        else if (W > 0) { w = W; h = h0 * W / w0; } else if (H > 0) { h = H; w = w0 * H / h0; }
+      }
+      return [Math.max(1, Math.round(w)), Math.max(1, Math.round(h))];
+    }
+    function draw2(img, w, h) {
+      var turn = st.rot % 180 !== 0, c = document.createElement('canvas'); c.width = turn ? h : w; c.height = turn ? w : h;
+      var g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+      g.translate(c.width / 2, c.height / 2); g.rotate(st.rot * Math.PI / 180); if (st.flip) g.scale(-1, 1);
+      g.drawImage(img, -w / 2, -h / 2, w, h); return c;
+    }
+    async function encode(img, fmt) {
+      var wh = target(img), w = wh[0], h = wh[1], lim = num(st.kb) * 1024, c, blob, note = '';
+      if (lim > 0 && fmt === 'image/png') { fmt = 'image/jpeg'; note = 'Saved as JPG to reach the file size.'; }
+      function flat(cv) { if (fmt !== 'image/jpeg') return cv; var k = document.createElement('canvas'); k.width = cv.width; k.height = cv.height; var g = k.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, k.width, k.height); g.drawImage(cv, 0, 0); return k; }
+      if (!(lim > 0)) { c = flat(draw2(img, w, h)); return { blob: await canvasBlob(c, fmt, fmt === 'image/png' ? undefined : st.q / 100), w: c.width, h: c.height, note: note, fmt: fmt }; }
+      for (var round = 0; round < 12; round++) {
+        c = flat(draw2(img, w, h));
+        var lo = 0.1, hi = 0.95, best = null;
+        for (var i = 0; i < 7; i++) { var q = (lo + hi) / 2, bb = await canvasBlob(c, fmt, q); if (bb.size <= lim) { best = bb; lo = q; } else hi = q; }
+        if (!best) { var low = await canvasBlob(c, fmt, 0.1); if (low.size <= lim) best = low; }
+        if (best) return { blob: best, w: c.width, h: c.height, note: note || (round ? 'Dimensions reduced to reach the file size.' : ''), fmt: fmt };
+        w = Math.max(1, Math.round(w * 0.82)); h = Math.max(1, Math.round(h * 0.82));
+        if (w < 16 || h < 16) break;
+      }
+      throw new Error('The image could not be made that small. Try a larger file size.');
+    }
+    $('#igo').onclick = async function () {
+      var btn = this, items = [], rows = [], res = [];
+      if (st.mode === 'px' && !(num(st.w) > 0) && !(num(st.h) > 0)) { $('#imsg').innerHTML = '<div class="err">Enter a width or a height.</div>'; return; }
+      if (st.mode === 'px' && (num(st.w) > 12000 || num(st.h) > 12000)) { $('#imsg').innerHTML = '<div class="err">Width and height must be 12,000 px or less.</div>'; return; }
+      busy(btn, true); $('#imsg').innerHTML = ''; $('#iout').innerHTML = '';
+      try {
+        for (var i = 0; i < files.length; i++) {
+          var x = files[i], fmt = st.fmt === 'same' ? (/^image\/(jpeg|png|webp)$/.test(x.f.type) ? x.f.type : 'image/jpeg') : st.fmt;
+          var r = await encode(x.img, fmt);
+          if (r.fmt === 'image/webp' && r.blob.type !== 'image/webp') throw new Error('WebP is not supported in this browser. Choose JPG or PNG.');
+          var ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[r.fmt], diff = Math.round((1 - r.blob.size / x.f.size) * 100);
+          items.push({ blob: r.blob, name: baseName(x.f.name) + '-acted.' + ext }); res.push(r);
+          rows.push('<div class="li"><img class="thumb" src="' + URL.createObjectURL(r.blob) + '" alt=""><div class="main"><div class="t">' + esc(baseName(x.f.name)) + '.' + ext + '</div><div class="s">' + r.w + ' × ' + r.h + ' · ' + fmtBytes(r.blob.size) + ' · ' + (diff >= 0 ? Math.min(99, diff) + '% smaller' : Math.abs(diff) + '% larger') + (r.note ? ' · ' + esc(r.note) : '') + '</div></div></div>');
+        }
+        if (items.length === 1) {
+          var it = items[0], s0 = files[0];
+          $('#imsg').innerHTML = '<div class="result"><div class="kv"><span>Before</span><b>' + fmtBytes(s0.f.size) + ' · ' + s0.img.naturalWidth + '×' + s0.img.naturalHeight + '</b></div><div class="kv"><span>After</span><b>' + fmtBytes(it.blob.size) + ' · ' + res[0].w + '×' + res[0].h + '</b></div><div class="kv"><span>Change</span><b>' + (it.blob.size <= s0.f.size ? Math.min(99, Math.round((1 - it.blob.size / s0.f.size) * 100)) + '% smaller' : Math.round((it.blob.size / s0.f.size - 1) * 100) + '% larger') + '</b></div></div>' + (res[0].note ? '<div class="note">' + esc(res[0].note) + '</div>' : '') + '<img class="preview" alt="Result" src="' + URL.createObjectURL(it.blob) + '">';
+        } else $('#imsg').innerHTML = '<div class="okmsg">' + items.length + ' images ready</div><div class="list" style="margin-top:10px">' + rows.join('') + '</div>';
+        filesActions($('#iout'), items, 'acted-images.zip');
+      } catch (e) { $('#imsg').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
+      busy(btn, false, files.length > 1 ? 'Process ' + files.length + ' images' : 'Process image');
     };
-    function save() { S.set('img', st); }
+  }
+
+  /* ================= TOOL: Text & Word ================= */
+  function renderText(box) {
+    var txt = S.get('textDoc', '');
+    box.innerHTML = '<div class="card"><textarea class="input" id="tx" rows="10" placeholder="Type or paste text" style="min-height:220px"></textarea>' +
+      '<div class="row wrap" style="margin-top:10px"><label class="btn ghost sm">' + I.inbox + 'Open file<input type="file" class="sr" id="tf" accept=".docx,.txt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label><button class="btn ghost sm" id="tcp">' + I.copy + 'Copy</button><button class="btn ghost sm" id="tcl">' + I.trash + 'Clear</button></div><div id="tmsg"></div></div>' +
+      '<div class="stats" id="ts"></div>' +
+      '<h2>Format</h2><div class="card"><div class="grid2"><button class="btn ghost" data-c="up">UPPERCASE</button><button class="btn ghost" data-c="low">lowercase</button><button class="btn ghost" data-c="title">Title Case</button><button class="btn ghost" data-c="sent">Sentence case</button><button class="btn ghost" data-c="space">Remove extra spaces</button><button class="btn ghost" data-c="lines">Remove empty lines</button></div></div>' +
+      '<h2>Save as</h2><div class="card"><div class="field"><label class="f" for="tn">File name</label><input class="input" id="tn" value="' + esc(S.get('textName', 'Document')) + '"></div><div class="grid3" style="margin-top:12px"><button class="btn accent" data-e="docx">Word</button><button class="btn accent" data-e="pdf">PDF</button><button class="btn ghost" data-e="txt">Text</button></div><div id="tem"></div><div id="tout"></div></div>';
+    var ta = $('#tx'); ta.value = txt;
+    function words(s) { var m = s.match(/[^\s]+/g); return m ? m.length : 0; }
+    function stats() {
+      var s = ta.value, w = words(s), sent = (s.match(/[^.!?\n]+[.!?]+/g) || []).length || (s.trim() ? 1 : 0), par = s.split(/\n\s*\n/).filter(function (p) { return p.trim(); }).length, min = w / 200;
+      var cells = [['Words', fmtNum(w, 0)], ['Characters', fmtNum(s.length, 0)], ['Without spaces', fmtNum(s.replace(/\s/g, '').length, 0)], ['Sentences', fmtNum(s.trim() ? sent : 0, 0)], ['Paragraphs', fmtNum(par, 0)], ['Reading time', w ? (min < 1 ? '< 1 min' : Math.round(min) + ' min') : '0 min']];
+      $('#ts').innerHTML = cells.map(function (c) { return '<div class="stat"><b>' + c[1] + '</b><span>' + c[0] + '</span></div>'; }).join('');
+    }
+    var saveT; ta.oninput = function () { stats(); clearTimeout(saveT); saveT = setTimeout(function () { S.set('textDoc', ta.value); }, 300); $('#tout').innerHTML = ''; };
+    stats();
+    function setText(v) { ta.value = v; S.set('textDoc', v); stats(); $('#tout').innerHTML = ''; }
+    var C = {
+      up: function (s) { return s.toUpperCase(); }, low: function (s) { return s.toLowerCase(); },
+      title: function (s) { return s.toLowerCase().replace(/(^|[\s(\["'“‘-])([A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF])/g, function (m, a, b) { return a + b.toUpperCase(); }); },
+      sent: function (s) { return s.toLowerCase().replace(/(^\s*|[.!?]\s+|\n\s*)([A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF])/g, function (m, a, b) { return a + b.toUpperCase(); }); },
+      space: function (s) { return s.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim(); },
+      lines: function (s) { return s.split('\n').filter(function (l) { return l.trim(); }).join('\n'); }
+    };
+    $$('[data-c]', box).forEach(function (b) { b.onclick = function () { if (!ta.value) return; setText(C[b.getAttribute('data-c')](ta.value)); toast('Done'); }; });
+    $('#tcp').onclick = function () { if (ta.value) copy(ta.value); };
+    $('#tcl').onclick = function () { if (!ta.value) return; if (!confirmInline(this, 'Tap again to clear')) return; setText(''); };
+    $('#tn').oninput = function () { S.set('textName', this.value); };
+    $('#tf').onchange = async function () {
+      var f = this.files[0]; this.value = ''; if (!f) return;
+      if (f.size > MAX_FILE) { $('#tmsg').innerHTML = '<div class="err">This file is larger than 50 MB.</div>'; return; }
+      try {
+        var v = /\.docx$/i.test(f.name) ? (await readDocx(f)).map(function (p) { return (p.pb ? '\n' : '') + p.t; }).join('\n\n') : (await f.text()).replace(/\r\n?/g, '\n');
+        setText(v); $('#tn').value = baseName(f.name); S.set('textName', $('#tn').value); $('#tmsg').innerHTML = '';
+      } catch (e) { $('#tmsg').innerHTML = '<div class="err">' + esc(e.message === 'load' ? 'The tool could not load. Check your connection and try again.' : e.message || 'This file could not be opened.') + '</div>'; }
+    };
+    $$('[data-e]', box).forEach(function (b) {
+      b.onclick = async function () {
+        var s = ta.value; if (!s.trim()) { $('#tem').innerHTML = '<div class="err">Add some text first.</div>'; return; }
+        var kind = b.getAttribute('data-e'), name = ($('#tn').value.trim() || 'Document').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 80), label = b.textContent;
+        $('#tem').innerHTML = ''; b.disabled = true; b.innerHTML = '<span class="spin' + (kind === 'txt' ? ' dark' : '') + '"></span>';
+        try {
+          var paras = s.replace(/\r\n?/g, '\n').split(/\n{2,}/).map(function (t) { return { t: t.replace(/^\n+|\n+$/g, ''), h: 0 }; }), blob;
+          if (kind === 'txt') blob = new Blob([s], { type: 'text/plain;charset=utf-8' });
+          else if (kind === 'docx') blob = await makeDocx(paras);
+          else blob = await textToPdf(paras);
+          fileActions($('#tout'), blob, name + '.' + kind);
+        } catch (e) { $('#tem').innerHTML = '<div class="err">' + esc(e.message === 'load' ? 'The tool could not load. Check your connection and try again.' : 'The file could not be created. Please try again.') + '</div>'; }
+        b.disabled = false; b.textContent = label;
+      };
+    });
   }
 
   /* ================= TOOL: Weather ================= */
@@ -766,18 +1197,25 @@
     $('#wf').onsubmit = function (e) {
       e.preventDefault(); var q = $('#wq').value.trim(); if (q.length < 2) return;
       $('#wres').innerHTML = '<div class="note">Searching…</div>';
-      fetch('https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&format=json&name=' + encodeURIComponent(q)).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (d) {
+      wxGet('/api/wx-search?q=' + encodeURIComponent(q), 'https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&format=json&name=' + encodeURIComponent(q)).then(function (d) {
         var rs = d.results || [];
         if (!rs.length) { $('#wres').innerHTML = '<div class="note">No place found for “' + esc(q) + '”.</div>'; return; }
         $('#wres').innerHTML = '<div class="list">' + rs.map(function (r, i) { return '<button class="li" data-r="' + i + '"><div class="main"><div class="t">' + esc(r.name) + '</div><div class="s">' + esc([r.admin1, r.country].filter(Boolean).join(', ')) + '</div></div></button>'; }).join('') + '</div>';
         $$('[data-r]', $('#wres')).forEach(function (x) { x.onclick = function () { var r = rs[+x.getAttribute('data-r')]; addCity({ name: r.name, sub: [r.admin1, r.country].filter(Boolean).join(', '), lat: r.latitude, lon: r.longitude }); $('#wres').innerHTML = ''; $('#wq').value = ''; }; });
       }).catch(function () { $('#wres').innerHTML = '<div class="err">Search is unavailable right now. Check your connection.</div>'; });
     };
+    function approx(silent) {
+      return wxGet('/api/geo', null).then(function (g) {
+        if (!g || !g.ok) throw 0;
+        $('#wres').innerHTML = ''; addCity({ name: g.city || 'Near you', sub: [g.region, g.country].filter(Boolean).join(', '), lat: +(+g.lat).toFixed(3), lon: +(+g.lon).toFixed(3), here: true });
+      }).catch(function () { if (!silent) $('#wres').innerHTML = '<div class="err">Your location could not be found. Search for your city.</div>'; });
+    }
     $('#wloc').onclick = function () {
-      if (!navigator.geolocation) { $('#wres').innerHTML = '<div class="err">Location is not available in this browser.</div>'; return; }
       $('#wres').innerHTML = '<div class="note">Finding your location…</div>';
-      navigator.geolocation.getCurrentPosition(function (p) { $('#wres').innerHTML = ''; addCity({ name: 'My location', sub: p.coords.latitude.toFixed(2) + ', ' + p.coords.longitude.toFixed(2), lat: +p.coords.latitude.toFixed(3), lon: +p.coords.longitude.toFixed(3), here: true }); },
-        function () { $('#wres').innerHTML = '<div class="err">Location permission was not given. Search for your city instead.</div>'; }, { timeout: 15000, maximumAge: 600000 });
+      if (!navigator.geolocation) { approx(); return; }
+      var done = false, timer = setTimeout(function () { if (!done) { done = true; approx(); } }, 8000);
+      navigator.geolocation.getCurrentPosition(function (p) { if (done) return; done = true; clearTimeout(timer); $('#wres').innerHTML = ''; addCity({ name: 'My location', sub: p.coords.latitude.toFixed(2) + ', ' + p.coords.longitude.toFixed(2), lat: +p.coords.latitude.toFixed(3), lon: +p.coords.longitude.toFixed(3), here: true }); },
+        function () { if (done) return; done = true; clearTimeout(timer); approx(); }, { timeout: 8000, maximumAge: 600000 });
     };
     function addCity(c) {
       cities = cities.filter(function (x) { return !(Math.abs(x.lat - c.lat) < 0.01 && Math.abs(x.lon - c.lon) < 0.01) && !(c.here && x.here); });
@@ -793,7 +1231,7 @@
       var cacheKey = 'wx:' + c.lat + ',' + c.lon, cached = S.get(cacheKey, null);
       if (cached) show(c, cached.d, cached.t, true); else $('#wbody').innerHTML = '<div class="card"><div class="note">Loading forecast…</div></div>';
       var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + c.lat + '&longitude=' + c.lon + '&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max&timezone=auto&forecast_days=7';
-      fetch(url).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (d) { var t = Date.now(); S.set(cacheKey, { d: d, t: t }); if (cities[sel] === c) show(c, d, t, false); })
+      wxGet('/api/wx?lat=' + c.lat + '&lon=' + c.lon, url).then(function (d) { var t = Date.now(); S.set(cacheKey, { d: d, t: t }); if (cities[sel] === c) show(c, d, t, false); })
         .catch(function () { if (!cached) $('#wbody').innerHTML = '<div class="card err">The forecast could not load. Check your connection and try again.</div>'; else $('#wstale').textContent = 'Offline · showing forecast from ' + new Date(cached.t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); });
     }
     function show(c, d, t, fromCache) {
@@ -807,6 +1245,12 @@
       $('#wrm').onclick = function () { cities.splice(sel, 1); sel = 0; S.set('wxCities', cities); S.set('wxSel', 0); drawCities(); load(); };
     }
     drawCities(); load();
+    if (!cities.length) { $('#wbody').innerHTML = '<div class="card"><div class="note">Loading forecast…</div></div>'; approx(true).then(function () { if (!cities.length) drawCities(); }); }
+  }
+  /* Weather goes through Acted's server first (same origin), then directly to Open-Meteo. */
+  function wxGet(path, direct) {
+    function j(u) { return fetch(u, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); }); }
+    return j(path).then(function (d) { if (d && d.error && direct) throw 0; return d; }).catch(function (e) { if (!direct) throw e; return j(direct); });
   }
 
   /* ================= TOOL: World Clock ================= */

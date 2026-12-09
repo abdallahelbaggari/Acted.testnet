@@ -1,5 +1,11 @@
 {
   "version": 1,
-  "include": ["/approve", "/complete", "/cancel-payment", "/validation-key.txt"],
+  "include": [
+    "/approve",
+    "/complete",
+    "/cancel-payment",
+    "/validation-key.txt",
+    "/api/*"
+  ],
   "exclude": []
 }
