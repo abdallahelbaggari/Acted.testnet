@@ -174,17 +174,14 @@
   function viewMe(v) {
     var u = Pi_.user;
     v.innerHTML = '<h1>Me</h1>' +
-      '<div class="card" style="margin-top:12px">' + (u
-        ? '<h3>@' + esc(u.username) + '</h3><p class="muted small" style="margin:0 0 12px">Signed in with Pi</p><button class="btn ghost" id="signOut">Sign out</button>'
-        : '<h3>Sign in with Pi</h3><p class="muted small" style="margin:0 0 12px">Use your Pi account with Acted. Your tools work without signing in.</p><button class="btn accent block" id="signIn"><b>π</b> Sign in with Pi</button><div id="authMsg" class="note"></div>') + '</div>' +
-      '<h2>Support Acted</h2><div class="card"><p style="margin:0 0 12px">Acted is free. If it helps you, you can support its development with Pi. Support is optional and does not unlock features.</p>' +
+      '<div class="card" style="margin-top:12px"><h3>@' + esc(u ? u.username : '') + '</h3><p class="muted small" style="margin:0 0 12px">Pi account</p><button class="btn ghost" id="signOut">Sign out</button></div>' +
+      '<h2>Support Acted</h2><div class="card"><p style="margin:0 0 12px">Support the development of Acted with Pi.</p>' +
       '<div class="grid3">' + [0.5, 1, 5].map(function (a) { return '<button class="btn ghost" data-pay="' + a + '">' + a + ' π</button>'; }).join('') + '</div><div id="payMsg" class="note"></div></div>' +
       '<h2>Your data</h2><div class="list"><button class="li" id="exportData"><div class="main"><div class="t">Export my data</div><div class="s">Download tasks, notes and lists as a file</div></div></button><button class="li" id="clearData"><div class="main"><div class="t" style="color:var(--bad)">Delete data on this device</div><div class="s">Removes tasks, notes, lists and settings</div></div></button></div>' +
-      '<h2>About</h2><div class="list"><a class="li" href="privacy.html"><div class="main"><div class="t">Privacy Policy</div></div></a><a class="li" href="terms.html"><div class="main"><div class="t">Terms of Use</div></div></a>' +
+      '<h2>About</h2><div class="list"><a class="li" href="privacy.html"><div class="main"><div class="t">Privacy Policy</div></div></a><a class="li" href="terms.html"><div class="main"><div class="t">Terms of Service</div></div></a>' +
       (CFG.SUPPORT_EMAIL ? '<a class="li" href="mailto:' + esc(CFG.SUPPORT_EMAIL) + '"><div class="main"><div class="t">Contact support</div><div class="s">' + esc(CFG.SUPPORT_EMAIL) + '</div></div></a>' : '') +
       '<div class="li"><div class="main"><div class="t">Version</div></div><span class="muted">' + esc(CFG.VERSION) + (CFG.NETWORK === 'testnet' ? ' · Testnet' : '') + '</span></div></div>' + footer();
-    if ($('#signIn')) $('#signIn').onclick = function () { Pi_.signIn($('#signIn'), $('#authMsg')); };
-    if ($('#signOut')) $('#signOut').onclick = function () { Pi_.signOut(); route(); toast('Signed out'); };
+        $('#signOut').onclick = function () { Pi_.signOut(); lock(); };
     $$('[data-pay]').forEach(function (b) { b.onclick = function () { Pi_.support(parseFloat(b.getAttribute('data-pay')), $('#payMsg')); }; });
     $('#exportData').onclick = function () {
       var data = {}; ['tasks', 'notes', 'shop', 'habits', 'journal', 'wxCities', 'clocks', 'favs'].forEach(function (k) { data[k] = S.get(k, null); });
@@ -912,7 +909,7 @@
       if (tx) post('/complete', { paymentId: p.identifier, txid: tx }); else if (p && p.identifier) post('/cancel-payment', { paymentId: p.identifier });
     }
     function authenticate() {
-      if (!authP || Date.now() - authAt >= 20000) {
+      if (!authP || Date.now() - authAt >= 12000) {
         authAt = Date.now();
         var attempt = window.Pi.authenticate(['username', 'payments'], onIncomplete).then(function (a) {
           if (authP === attempt) authP = null;
@@ -922,14 +919,17 @@
       }
       return authP;
     }
+    var BTN = '<b>π</b> Sign in with Pi';
     me.signIn = function (btn, msg) {
-      if (!init()) { if (msg) msg.textContent = 'Open Acted in the Pi Browser to sign in with Pi.'; return Promise.resolve(false); }
-      if (btn) { btn.disabled = true; btn.innerHTML = 'Signing in…'; }
-      var p = authenticate(), slow = setTimeout(function () { if (msg) msg.textContent = 'Still connecting to Pi… you will be signed in as soon as Pi answers.'; if (btn) { btn.disabled = false; btn.innerHTML = '<b>π</b> Sign in with Pi'; } }, 15000);
+      if (!init()) { if (msg) msg.textContent = 'Open Acted in the Pi Browser to sign in.'; return Promise.resolve(false); }
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Signing in'; }
+      if (msg) msg.textContent = '';
+      var p = authenticate(), slow = setTimeout(function () { if (msg) msg.textContent = 'Connecting to Pi. Please wait or tap again.'; if (btn) { btn.disabled = false; btn.innerHTML = BTN; } }, 12000);
       return p.then(function (ok) {
         clearTimeout(slow);
-        if (ok) { toast('Welcome, @' + me.user.username); closeSheet(); if (/^#\/me/.test(location.hash) || !location.hash || location.hash === '#/') route(); }
-        else { if (msg) msg.textContent = 'Sign-in was cancelled or did not complete. Please try again.'; if (btn) { btn.disabled = false; btn.innerHTML = '<b>π</b> Sign in with Pi'; } }
+        if (btn) { btn.disabled = false; btn.innerHTML = BTN; }
+        if (ok) unlock(true);
+        else if (msg) msg.textContent = 'Sign-in did not complete. Please try again.';
         return ok;
       });
     };
@@ -956,21 +956,22 @@
     return me;
   })();
 
-  /* Welcome sheet on first visit inside the Pi Browser */
+  /* Sign-in screen: shown until the user signs in with Pi */
   var sheet = null;
   function closeSheet() { if (sheet) { sheet.remove(); sheet = null; } }
-  function welcome() {
-    if (S.get('welcomed', false) || Pi_.user) return;
-    S.set('welcomed', true);
-    sheet = document.createElement('div'); sheet.className = 'sheet-back';
-    sheet.innerHTML = '<div class="sheet" role="dialog" aria-label="Welcome to Acted"><div class="mark" style="width:52px;height:52px;border-radius:15px"><svg viewBox="0 0 24 24" style="width:32px;height:32px" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19L12 5l7 14"/><path d="M8.5 13.5l2.5 2.5 4.5-5" stroke="#E8552B"/></svg></div><h1 style="margin-top:14px">Welcome to Acted</h1><p class="lead">Everyday tools in one place: tasks, calculators, converters, QR codes, PDF and image tools, weather and more.</p><button class="btn accent block" id="wsIn" style="margin-top:14px"><b>π</b> Sign in with Pi</button><button class="btn ghost block" id="wsSkip" style="margin-top:10px">Continue without signing in</button><div class="note" id="wsMsg" style="text-align:center"></div></div>';
-    document.body.appendChild(sheet);
-    $('#wsIn').onclick = function () { Pi_.signIn($('#wsIn'), $('#wsMsg')); };
-    $('#wsSkip').onclick = closeSheet;
-    sheet.addEventListener('click', function (e) { if (e.target === sheet) closeSheet(); });
+  function unlock(fresh) {
+    document.body.classList.remove('locked');
+    if (fresh) { toast('Welcome, @' + Pi_.user.username); route(); }
   }
+  function lock() {
+    document.body.classList.add('locked');
+    $('#gateMsg').textContent = '';
+    location.hash = '#/';
+  }
+  $('#gateYear').textContent = new Date().getFullYear();
+  $('#gateIn').onclick = function () { Pi_.signIn($('#gateIn'), $('#gateMsg')); };
 
   route();
-  Pi_.resume();
-  if (window.Pi) setTimeout(welcome, 400);
+  if (Pi_.user) { unlock(false); Pi_.resume(); }
+  else if (window.Pi) Pi_.signIn($('#gateIn'), $('#gateMsg'));
 })();

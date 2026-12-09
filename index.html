@@ -9,10 +9,23 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="css/app.css?v=1.0.0">
+<link rel="stylesheet" href="css/app.css?v=1.1.0">
 <script src="https://sdk.minepi.com/pi-sdk.js"></script>
 </head>
-<body>
+<body class="locked">
+<section class="gate" id="gate" aria-label="Sign in to Acted">
+  <div class="gate-main">
+    <div class="gate-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19L12 5l7 14"/><path d="M8.5 13.5l2.5 2.5 4.5-5" stroke="#E8552B"/></svg></div>
+    <h1 class="gate-title">Acted</h1>
+    <p class="gate-sub">Everyday tools in one app</p>
+  </div>
+  <div class="gate-foot">
+    <button class="btn accent block gate-btn" id="gateIn"><b>π</b> Sign in with Pi</button>
+    <div class="gate-msg" id="gateMsg" role="status"></div>
+    <div class="gate-links"><a href="privacy.html">Privacy Policy</a><span>·</span><a href="terms.html">Terms of Service</a></div>
+    <div class="gate-copy">© <span id="gateYear">2026</span> Acted · acted.pi</div>
+  </div>
+</section>
 <header class="top" id="top">
   <div class="top-in">
     <button class="icon-btn hidden" id="backBtn" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
@@ -38,8 +51,8 @@
 </nav>
 <div class="toast" id="toast" role="status"></div>
 
-<script src="js/config.js?v=1.0.0"></script>
-<script src="js/qr.js?v=1.0.0"></script>
-<script src="js/app.js?v=1.0.0"></script>
+<script src="js/config.js?v=1.1.0"></script>
+<script src="js/qr.js?v=1.1.0"></script>
+<script src="js/app.js?v=1.1.0"></script>
 </body>
 </html>
