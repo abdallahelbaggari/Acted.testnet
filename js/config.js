@@ -3,5 +3,5 @@ window.ACTED_CONFIG = {
   VERSION: '1.2.0',
   NETWORK: 'testnet',
   PI_SANDBOX: 'auto',
-  SUPPORT_EMAIL: ''
+  SUPPORT_EMAIL: 'acted.support@gmail.com'
 };
